@@ -25,3 +25,15 @@ export interface ReviewResult {
   issues: ReviewIssue[];
   summary: ReviewSummary;
 }
+
+export interface SimilarIssue {
+  id: string;
+  repo: string;
+  prNumber: number;
+  file: string;
+  severity: string;
+  type: string;
+  message: string;
+  suggestion: string;
+  similarity: number;
+}

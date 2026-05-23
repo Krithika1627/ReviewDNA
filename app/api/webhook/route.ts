@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 
+import { embedIssue, embedQuery } from '@/lib/embeddings';
+import { getPRDiff, postReviewComments, postSummaryComment } from '@/lib/github';
+import { reviewCode } from '@/lib/gemini';
+import { findSimilarIssues, saveIssue, saveReview } from '@/lib/supabase';
+import type { FileDiff, ReviewIssue } from '@/lib/types';
 import { verifyWebhookSignature } from '@/lib/verify';
-import { runReviewPipeline } from '@/lib/review';
 
 export const runtime = 'nodejs';
 
@@ -15,10 +19,60 @@ interface GitHubWebhookPayload {
   };
   pull_request?: {
     number?: number;
+    title?: string;
+    user?: {
+      login?: string;
+    };
     head?: {
       sha?: string;
     };
   };
+}
+
+function buildQueryText(files: FileDiff[]): string {
+  return files
+    .map((file) => `Security and code quality issues in ${file.filename}`)
+    .join('. ');
+}
+
+async function saveToMemory(
+  repoFull: string,
+  pullNumber: number,
+  prTitle: string,
+  author: string,
+  issues: ReviewIssue[]
+): Promise<void> {
+  const reviewId = await saveReview({
+    repo: repoFull,
+    prNumber: pullNumber,
+    prTitle,
+    author
+  });
+
+  if (issues.length === 0) {
+    return;
+  }
+
+  await Promise.all(
+    issues.map(async (issue) => {
+      if (!issue.message?.trim()) {
+        return;
+      }
+
+      const embedding = await embedIssue(issue);
+      if (!embedding) {
+        return;
+      }
+
+      await saveIssue({
+        reviewId,
+        repo: repoFull,
+        prNumber: pullNumber,
+        issue,
+        embedding
+      });
+    })
+  );
 }
 
 export async function POST(request: Request) {
@@ -45,12 +99,54 @@ export async function POST(request: Request) {
     const repo = payload.repository?.name;
     const pullNumber = payload.pull_request?.number;
     const commitSha = payload.pull_request?.head?.sha;
+    const prTitle = payload.pull_request?.title ?? 'Untitled PR';
+    const author = payload.pull_request?.user?.login ?? 'unknown';
 
     if (!owner || !repo || !pullNumber || !commitSha) {
       return NextResponse.json({ reviewed: false, error: 'Missing pull request context' }, { status: 200 });
     }
 
-    const result = await runReviewPipeline({ owner, repo, pullNumber, commitSha });
+    const diffs = await getPRDiff(owner, repo, pullNumber);
+    if (diffs.length === 0) {
+      return NextResponse.json({ reviewed: false, issuesFound: 0 }, { status: 200 });
+    }
+
+    const repoFull = `${owner}/${repo}`;
+    const result = await reviewCode(diffs, []);
+
+    const issuesWithMemory = await Promise.all(
+      result.issues.map(async (issue) => {
+        const vec = await embedQuery(issue.message);
+        const similar = await findSimilarIssues(vec, repoFull, 0.55, 3);
+        return { issue, similar };
+      })
+    );
+
+    const enrichedIssues = issuesWithMemory.map(({ issue, similar }) => {
+      if (similar.length === 0) return issue;
+
+      const top = similar[0];
+      const memoryNote = `\n\n🔁 **Recurring pattern** — your team has seen this before.\nPreviously in: \`${top.file}\` (PR #${top.prNumber}) — ${Math.round(top.similarity * 100)}% match.\n**Fix that worked:** ${top.suggestion}`;
+
+      return {
+        ...issue,
+        suggestion: '',
+        message: issue.message + memoryNote
+      };
+    });
+
+    await postReviewComments(owner, repo, pullNumber, commitSha, enrichedIssues);
+    await postSummaryComment(owner, repo, pullNumber, result.summary);
+
+    void saveToMemory(repoFull, pullNumber, prTitle, author, result.issues).catch((err) => {
+      console.error('Memory save failed:', err);
+    });
+
+    // 3. Log to verify
+    console.log('Memory matches:', issuesWithMemory.map(i => ({
+      issue: i.issue.message.slice(0, 50),
+      matches: i.similar.length
+    })));
 
     return NextResponse.json({ reviewed: true, issuesFound: result.issues.length }, { status: 200 });
   } catch (error) {

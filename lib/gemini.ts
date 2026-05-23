@@ -1,6 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
-import type { FileDiff, ReviewResult } from './types';
+import type { FileDiff, ReviewResult, SimilarIssue } from './types';
 
 const REVIEW_PROMPT = `You are a senior software engineer performing a code review. Analyze the
 following pull request diff and identify issues. Focus on:
@@ -75,17 +75,44 @@ function normalizeReviewResult(parsed: Partial<ReviewResult>): ReviewResult {
   };
 }
 
-export function buildReviewPrompt(files: FileDiff[]): string {
+function formatPastPattern(pattern: SimilarIssue): string {
+  const similarity = Math.round(pattern.similarity * 100);
+  const suggestion = pattern.suggestion?.trim() ? pattern.suggestion : 'No suggested fix recorded.';
+
+  return [
+    `- [${pattern.type} / ${pattern.severity}] ${pattern.message}`,
+    `  Previously seen in: ${pattern.file} (PR #${pattern.prNumber})`,
+    `  Fix that worked: ${suggestion}`,
+    `  Recurrence likelihood: ${similarity}% match`
+  ].join('\n');
+}
+
+export function buildReviewPrompt(files: FileDiff[], pastPatterns: SimilarIssue[] = []): string {
   const fileSections = files
     .map(
       (file) => `File: ${file.filename}\nAdditions: ${file.additions}\nDeletions: ${file.deletions}\nPatch:\n${file.patch}`
     )
     .join('\n\n---\n\n');
 
-  return `${REVIEW_PROMPT}\n\nPull request diff:\n\n${fileSections}`;
+  const memorySection = pastPatterns.length
+    ? [
+        '## Team memory — recurring patterns',
+        'Your team has made these mistakes before in this repository. Pay special',
+        'attention to these patterns and call them out explicitly if you see them',
+        'appearing again:',
+        '',
+        ...pastPatterns.map(formatPastPattern),
+        '',
+        'If you detect any of these recurring patterns, start your comment with:',
+        '🔁 Recurring pattern — your team has seen this before.',
+        ''
+      ].join('\n')
+    : '';
+
+  return `${REVIEW_PROMPT}\n\n${memorySection}Pull request diff:\n\n${fileSections}`;
 }
 
-export async function reviewCode(files: FileDiff[]): Promise<ReviewResult> {
+export async function reviewCode(files: FileDiff[], pastPatterns: SimilarIssue[] = []): Promise<ReviewResult> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not set.');
@@ -95,7 +122,7 @@ export async function reviewCode(files: FileDiff[]): Promise<ReviewResult> {
     model: 'gemini-2.5-flash'
   });
 
-  const response = await model.generateContent(buildReviewPrompt(files));
+  const response = await model.generateContent(buildReviewPrompt(files, pastPatterns));
   const responseText = response.response.text();
   const parsed = JSON.parse(extractJsonObject(responseText)) as Partial<ReviewResult>;
 

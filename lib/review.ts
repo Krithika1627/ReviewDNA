@@ -1,12 +1,14 @@
 import { createEmptyReviewSummary, getPRDiff, postReviewComments, postSummaryComment } from './github';
 import { reviewCode } from './gemini';
-import type { ReviewResult } from './types';
+import type { FileDiff, ReviewResult, SimilarIssue } from './types';
 
 interface ReviewPipelineOptions {
   owner: string;
   repo: string;
   pullNumber: number;
   commitSha: string;
+  diffs?: FileDiff[];
+  pastPatterns?: SimilarIssue[];
 }
 
 function createEmptyReviewResult(message: string): ReviewResult {
@@ -19,15 +21,22 @@ function createEmptyReviewResult(message: string): ReviewResult {
   };
 }
 
-export async function runReviewPipeline({ owner, repo, pullNumber, commitSha }: ReviewPipelineOptions): Promise<ReviewResult> {
-  const diffs = await getPRDiff(owner, repo, pullNumber);
+export async function runReviewPipeline({
+  owner,
+  repo,
+  pullNumber,
+  commitSha,
+  diffs: providedDiffs,
+  pastPatterns = []
+}: ReviewPipelineOptions): Promise<ReviewResult> {
+  const diffs = providedDiffs ?? (await getPRDiff(owner, repo, pullNumber));
   if (diffs.length === 0) {
     return createEmptyReviewResult('No reviewable diff files were found in this pull request.');
   }
 
   const shouldTruncate = diffs.length > 50;
   const reviewFiles = shouldTruncate ? diffs.slice(0, 20) : diffs;
-  const result = await reviewCode(reviewFiles);
+  const result = await reviewCode(reviewFiles, pastPatterns);
 
   if (shouldTruncate) {
     result.summary.overall = `${result.summary.overall} Note: This pull request has ${diffs.length} changed files, so only the first 20 were sent to Gemini.`;
