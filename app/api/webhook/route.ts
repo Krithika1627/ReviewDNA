@@ -103,28 +103,44 @@ export async function POST(request: Request) {
     }
 
     if (event !== 'pull_request') {
-      return NextResponse.json({ reviewed: false }, { status: 200 });
+      return NextResponse.json({ received: true }, { status: 200 });
     }
 
     const payload = JSON.parse(rawBody) as GitHubWebhookPayload;
     if (payload.action !== 'opened' && payload.action !== 'synchronize') {
-      return NextResponse.json({ reviewed: false }, { status: 200 });
+      return NextResponse.json({ received: true }, { status: 200 });
     }
 
-    const owner = payload.repository?.owner?.login;
-    const repo = payload.repository?.name;
-    const pullNumber = payload.pull_request?.number;
-    const commitSha = payload.pull_request?.head?.sha;
-    const prTitle = payload.pull_request?.title ?? 'Untitled PR';
-    const author = payload.pull_request?.user?.login ?? 'unknown';
+    // ✅ Return 200 immediately — GitHub won't timeout
+    // Process everything in background
+    void processReview(payload).catch(err => 
+      console.error('Review processing failed:', err)
+    );
 
-    if (!owner || !repo || !pullNumber || !commitSha) {
-      return NextResponse.json({ reviewed: false, error: 'Missing pull request context' }, { status: 200 });
+    return NextResponse.json({ received: true }, { status: 200 });
+
+  } catch (error) {
+    console.error('Webhook error:', error);
+    return NextResponse.json({ received: true }, { status: 200 });
+  }
+}
+
+async function processReview(payload: GitHubWebhookPayload): Promise<void> {
+  try {
+  const owner = payload.repository?.owner?.login;
+  const repo = payload.repository?.name;
+  const pullNumber = payload.pull_request?.number;
+  const commitSha = payload.pull_request?.head?.sha;
+  const prTitle = payload.pull_request?.title ?? 'Untitled PR';
+  const author = payload.pull_request?.user?.login ?? 'unknown';
+
+  if (!owner || !repo || !pullNumber || !commitSha) {
+      return;
     }
 
     const diffs = await getPRDiff(owner, repo, pullNumber);
     if (diffs.length === 0) {
-      return NextResponse.json({ reviewed: false, issuesFound: 0 }, { status: 200 });
+      return;
     }
 
     const repoFull = `${owner}/${repo}`;
@@ -184,9 +200,8 @@ export async function POST(request: Request) {
       matches: i.similar.length
     })));
 
-    return NextResponse.json({ reviewed: true, issuesFound: result.issues.length }, { status: 200 });
   } catch (error) {
     console.error('Webhook review failed:', error);
-    return NextResponse.json({ reviewed: false, error: 'Internal error while processing webhook' }, { status: 200 });
   }
 }
+
