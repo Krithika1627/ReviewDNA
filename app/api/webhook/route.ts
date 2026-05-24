@@ -3,11 +3,27 @@ import { NextResponse } from 'next/server';
 import { embedIssue, embedQuery } from '@/lib/embeddings';
 import { getPRDiff, postReviewComments, postSummaryComment } from '@/lib/github';
 import { reviewCode } from '@/lib/gemini';
+import { securityScan } from '@/lib/security';
 import { findSimilarIssues, saveIssue, saveReview } from '@/lib/supabase';
 import type { FileDiff, ReviewIssue } from '@/lib/types';
 import { verifyWebhookSignature } from '@/lib/verify';
 
 export const runtime = 'nodejs';
+
+const SENSITIVE_FILES = [
+  'auth',
+  'login',
+  'password',
+  'secret',
+  'token',
+  'jwt',
+  'crypto',
+  'encrypt',
+  'api',
+  'middleware',
+  'session',
+  'oauth'
+];
 
 interface GitHubWebhookPayload {
   action?: string;
@@ -112,10 +128,30 @@ export async function POST(request: Request) {
     }
 
     const repoFull = `${owner}/${repo}`;
+    const isSecuritySensitive = diffs.some((diff) =>
+      SENSITIVE_FILES.some((keyword) => diff.filename.toLowerCase().includes(keyword))
+    );
+
     const result = await reviewCode(diffs, []);
+    let allIssues = [...result.issues];
+    let securityScanned = false;
+
+    if (isSecuritySensitive) {
+      try {
+        const securityResult = await securityScan(diffs);
+        securityScanned = true;
+        const newSecurityIssues = securityResult.issues.filter(
+          (secIssue) => !allIssues.some((existing) => existing.file === secIssue.file && existing.line === secIssue.line)
+        );
+        allIssues = [...allIssues, ...newSecurityIssues];
+        console.log('Security scan found:', securityResult.issues.length, 'additional issues');
+      } catch (scanError) {
+        console.error('Security scan failed:', scanError);
+      }
+    }
 
     const issuesWithMemory = await Promise.all(
-      result.issues.map(async (issue) => {
+      allIssues.map(async (issue) => {
         const vec = await embedQuery(issue.message);
         const similar = await findSimilarIssues(vec, repoFull, 0.55, 3);
         return { issue, similar };
@@ -136,9 +172,9 @@ export async function POST(request: Request) {
     });
 
     await postReviewComments(owner, repo, pullNumber, commitSha, enrichedIssues);
-    await postSummaryComment(owner, repo, pullNumber, result.summary);
+    await postSummaryComment(owner, repo, pullNumber, result.summary, securityScanned);
 
-    void saveToMemory(repoFull, pullNumber, prTitle, author, result.issues).catch((err) => {
+    void saveToMemory(repoFull, pullNumber, prTitle, author, allIssues).catch((err) => {
       console.error('Memory save failed:', err);
     });
 

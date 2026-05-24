@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 import { ChevronDown, ChevronUp } from 'lucide-react';
 
+import PatternBadge from '@/components/PatternBadge';
 import { Card, CardContent } from '@/components/ui/card';
 import { timeAgo } from '@/lib/utils';
 
@@ -186,6 +187,9 @@ export default function ReviewCard({ review }: ReviewCardProps) {
                         </span>{' '}
                         - {issue.message}
                       </p>
+                      <div className="mt-2">
+                        <PatternBadge message={issue.message} repo={review.repo} />
+                      </div>
                     </div>
                   </div>
                 ))}

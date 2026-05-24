@@ -87,7 +87,7 @@ export async function saveIssue(data: SaveIssueInput): Promise<void> {
 
 export async function findSimilarIssues(
   embedding: number[],
-  repo: string,
+  repo: string | null,
   threshold = 0.55,
   limit = 5
 ): Promise<SimilarIssue[]> {

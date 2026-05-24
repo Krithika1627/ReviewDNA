@@ -193,14 +193,20 @@ function buildIssueComment(issue: ReviewIssue): string {
   return `${emoji} **${issue.type.toUpperCase()}**\n\n${issue.message}\n\n**Suggestion:** ${issue.suggestion}`;
 }
 
-function createSummaryTable(summary: ReviewSummary): string {
-  return [
+function createSummaryTable(summary: ReviewSummary, securityScanned: boolean): string {
+  const rows = [
     '| Severity | Count |',
     '| --- | ---: |',
     `| Critical | ${summary.critical} |`,
     `| Warning | ${summary.warning} |`,
     `| Info | ${summary.info} |`
-  ].join('\n');
+  ];
+
+  if (securityScanned) {
+    rows.push('| 🛡️ Security Mode | Active |');
+  }
+
+  return rows.join('\n');
 }
 
 function createEmptySummary(): ReviewSummary {
@@ -267,11 +273,17 @@ export async function postReviewComments(
   });
 }
 
-export async function postSummaryComment(owner: string, repo: string, pullNumber: number, summary: ReviewSummary): Promise<void> {
+export async function postSummaryComment(
+  owner: string,
+  repo: string,
+  pullNumber: number,
+  summary: ReviewSummary,
+  securityScanned = false
+): Promise<void> {
   const body = [
     '## ReviewDNA Summary',
     '',
-    createSummaryTable(summary),
+    createSummaryTable(summary, securityScanned),
     '',
     summary.overall
   ].join('\n');

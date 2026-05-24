@@ -2,6 +2,7 @@ import Header from '@/components/Header';
 import PatternsList from '@/components/PatternsList';
 import ReviewCard from '@/components/ReviewCard';
 import StatsBar from '@/components/StatsBar';
+export const dynamic = 'force-dynamic';
 
 interface ReviewSummary {
   id: string;
