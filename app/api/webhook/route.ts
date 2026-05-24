@@ -127,78 +127,77 @@ export async function POST(request: Request) {
 
 async function processReview(payload: GitHubWebhookPayload): Promise<void> {
   try {
-  const owner = payload.repository?.owner?.login;
-  const repo = payload.repository?.name;
-  const pullNumber = payload.pull_request?.number;
-  const commitSha = payload.pull_request?.head?.sha;
-  const prTitle = payload.pull_request?.title ?? 'Untitled PR';
-  const author = payload.pull_request?.user?.login ?? 'unknown';
+    const owner = payload.repository?.owner?.login;
+    const repo = payload.repository?.name;
+    const pullNumber = payload.pull_request?.number;
+    const commitSha = payload.pull_request?.head?.sha;
+    const prTitle = payload.pull_request?.title ?? 'Untitled PR';
+    const author = payload.pull_request?.user?.login ?? 'unknown';
 
-  if (!owner || !repo || !pullNumber || !commitSha) {
-      return;
-    }
-
-    const diffs = await getPRDiff(owner, repo, pullNumber);
-    if (diffs.length === 0) {
-      return;
-    }
-
-    const repoFull = `${owner}/${repo}`;
-    const isSecuritySensitive = diffs.some((diff) =>
-      SENSITIVE_FILES.some((keyword) => diff.filename.toLowerCase().includes(keyword))
-    );
-
-    const result = await reviewCode(diffs, []);
-    let allIssues = [...result.issues];
-    let securityScanned = false;
-
-    if (isSecuritySensitive) {
-      try {
-        const securityResult = await securityScan(diffs);
-        securityScanned = true;
-        const newSecurityIssues = securityResult.issues.filter(
-          (secIssue) => !allIssues.some((existing) => existing.file === secIssue.file && existing.line === secIssue.line)
-        );
-        allIssues = [...allIssues, ...newSecurityIssues];
-        console.log('Security scan found:', securityResult.issues.length, 'additional issues');
-      } catch (scanError) {
-        console.error('Security scan failed:', scanError);
+    if (!owner || !repo || !pullNumber || !commitSha) {
+        return;
       }
-    }
 
-    const issuesWithMemory = await Promise.all(
-      allIssues.map(async (issue) => {
-        const vec = await embedQuery(issue.message);
-        const similar = await findSimilarIssues(vec, repoFull, 0.55, 3);
-        return { issue, similar };
-      })
-    );
+      const diffs = await getPRDiff(owner, repo, pullNumber);
+      if (diffs.length === 0) {
+        return;
+      }
 
-    const enrichedIssues = issuesWithMemory.map(({ issue, similar }) => {
-      if (similar.length === 0) return issue;
+      const repoFull = `${owner}/${repo}`;
+      const isSecuritySensitive = diffs.some((diff) =>
+        SENSITIVE_FILES.some((keyword) => diff.filename.toLowerCase().includes(keyword))
+      );
 
-      const top = similar[0];
-      const memoryNote = `\n\n🔁 **Recurring pattern** — your team has seen this before.\nPreviously in: \`${top.file}\` (PR #${top.prNumber}) — ${Math.round(top.similarity * 100)}% match.\n**Fix that worked:** ${top.suggestion}`;
+      const result = await reviewCode(diffs, []);
+      let allIssues = [...result.issues];
+      let securityScanned = false;
 
-      return {
-        ...issue,
-        suggestion: '',
-        message: issue.message + memoryNote
-      };
-    });
+      if (isSecuritySensitive) {
+        try {
+          const securityResult = await securityScan(diffs);
+          securityScanned = true;
+          const newSecurityIssues = securityResult.issues.filter(
+            (secIssue) => !allIssues.some((existing) => existing.file === secIssue.file && existing.line === secIssue.line)
+          );
+          allIssues = [...allIssues, ...newSecurityIssues];
+          console.log('Security scan found:', securityResult.issues.length, 'additional issues');
+        } catch (scanError) {
+          console.error('Security scan failed:', scanError);
+        }
+      }
 
-    await postReviewComments(owner, repo, pullNumber, commitSha, enrichedIssues);
-    await postSummaryComment(owner, repo, pullNumber, result.summary, securityScanned);
+      const issuesWithMemory = await Promise.all(
+        allIssues.map(async (issue) => {
+          const vec = await embedQuery(issue.message);
+          const similar = await findSimilarIssues(vec, repoFull, 0.55, 3);
+          return { issue, similar };
+        })
+      );
 
-    void saveToMemory(repoFull, pullNumber, prTitle, author, allIssues).catch((err) => {
-      console.error('Memory save failed:', err);
-    });
+      const enrichedIssues = issuesWithMemory.map(({ issue, similar }) => {
+        if (similar.length === 0) return issue;
 
-    // 3. Log to verify
-    console.log('Memory matches:', issuesWithMemory.map(i => ({
-      issue: i.issue.message.slice(0, 50),
-      matches: i.similar.length
-    })));
+        const top = similar[0];
+        const memoryNote = `\n\n🔁 **Recurring pattern** — your team has seen this before.\nPreviously in: \`${top.file}\` (PR #${top.prNumber}) — ${Math.round(top.similarity * 100)}% match.\n**Fix that worked:** ${top.suggestion}`;
+
+        return {
+          ...issue,
+          suggestion: '',
+          message: issue.message + memoryNote
+        };
+      });
+
+      await postReviewComments(owner, repo, pullNumber, commitSha, enrichedIssues);
+      await postSummaryComment(owner, repo, pullNumber, result.summary, securityScanned);
+
+      void saveToMemory(repoFull, pullNumber, prTitle, author, allIssues).catch((err) => {
+        console.error('Memory save failed:', err);
+      });
+
+      console.log('Memory matches:', issuesWithMemory.map(i => ({
+        issue: i.issue.message.slice(0, 50),
+        matches: i.similar.length
+      })));
 
   } catch (error) {
     console.error('Webhook review failed:', error);

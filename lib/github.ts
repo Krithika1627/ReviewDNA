@@ -190,8 +190,7 @@ function formatSeverityEmoji(severity: ReviewIssue['severity']): string {
 
 function buildIssueComment(issue: ReviewIssue): string {
   const emoji = formatSeverityEmoji(issue.severity);
-  return `${emoji} **${issue.type.toUpperCase()}**\n\n${issue.message}\n\n**Suggestion:** ${issue.suggestion}`;
-}
+  return `${emoji} **${issue.type.toUpperCase()}**\n\n${issue.message}${issue.suggestion ? `\n\n**Suggestion:** ${issue.suggestion}` : ''}`;}
 
 function createSummaryTable(summary: ReviewSummary, securityScanned: boolean): string {
   const rows = [
